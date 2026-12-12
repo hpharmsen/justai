@@ -834,7 +834,7 @@ wheels = [
 
 [[package]]
 name = "justai"
-version = "5.8.6"
+version = "5.8.7"
 source = { editable = "." }
 dependencies = [
     { name = "absl-py" },
