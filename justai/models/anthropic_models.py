@@ -794,12 +794,21 @@ class AnthropicModel(BaseModel):
         return [{'role': 'assistant', 'content': content or text}]
 
     def cached_system_message(self) -> list[dict]:
+        """System prompt plus cached_prompt, met een breakpoint op de cached_prompt.
+
+        Zelfde ttl als de andere breakpoints: de API weigert een 1h-breakpoint dat na een
+        5m-breakpoint komt, en system staat voor de messages.
+        """
         return [
             {
                 'type': 'text',
                 'text': self.system_message,
             },
-            {'type': 'text', 'text': self.cached_prompt, 'cache_control': {'type': 'ephemeral'}},
+            {
+                'type': 'text',
+                'text': self.cached_prompt,
+                'cache_control': _breakpoint(self.model_params.get('cache_ttl')),
+            },
         ]
 
     def token_count(self, text: str) -> int:
