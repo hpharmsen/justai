@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic import BaseModel
 
-from justai import Model, SchemaEnforcementException, TruncatedResponseException
+from justai import Agent, Model, SchemaEnforcementException, TruncatedResponseException
 from justai.tools import cache
 
 STRUCTURED_MODEL = 'claude-opus-5-6'  # takes the structured output path
@@ -193,3 +193,25 @@ def test_stream_that_finishes_normally_is_unaffected() -> None:
     assert error is None
     assert [c.type for c in chunks] == ['tool_calls', 'done']
     assert chunks[0].tool_calls[0].arguments == {'path': 'a.txt'}
+
+
+def test_agent_turn_that_only_thought_ends_the_run_with_an_error(tmp_path: Path) -> None:
+    """All of max_tokens spent on thinking used to look like a finished run with an empty answer."""
+    ns = SimpleNamespace
+    events = [
+        ns(type='message_start', message=ns(usage=ns(input_tokens=10))),
+        ns(type='message_delta', delta=ns(stop_reason='max_tokens'), usage=ns(output_tokens=800)),
+    ]
+    agent = Agent(LEGACY_MODEL, ANTHROPIC_API_KEY='k', verbose=False)
+    agent.model.model.async_client = MagicMock()
+    agent.model.model.async_client.messages.create = AsyncMock(return_value=_FakeStream(events))
+    tasks = tmp_path / 'tasks.md'
+    tasks.write_text('- do it')
+
+    async def collect() -> list:
+        return [e async for e in agent.run(str(tasks))]
+
+    run_events = asyncio.run(collect())
+
+    assert [e.type for e in run_events[-2:]] == ['error', 'done']
+    assert 'max_tokens' in run_events[-1].result.error

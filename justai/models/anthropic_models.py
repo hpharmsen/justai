@@ -95,8 +95,10 @@ from justai.models.basemodel import (
     ModelOverloadException,
     RatelimitException,
     RefusalException,
+    SchemaEnforcementException,
     StreamChunk,
     ToolCallRequest,
+    TruncatedResponseException,
     client_retry_kwargs,
     client_timeout,
     get_api_key,
@@ -142,6 +144,14 @@ def _map_anthropic_error(e: Exception) -> Exception:
         exc, label = GeneralException(e), 'Unexpected'
     logger.warning(f'LLM call failed ({label}): {e!r}')
     return exc
+
+
+def _truncated(model_name: str, output_tokens: int) -> TruncatedResponseException:
+    """The error for an answer that was cut off on max_tokens."""
+    return TruncatedResponseException(
+        f'{model_name} stopped on max_tokens after {output_tokens} output tokens, the answer is incomplete '
+        '(thinking tokens count toward max_tokens)'
+    )
 
 
 def _breakpoint(ttl: str | None) -> dict:
@@ -345,13 +355,23 @@ class AnthropicModel(BaseModel):
         )
 
         # Refusal is HTTP 200 with an empty content list; catch it before content[0] IndexErrors.
-        if getattr(message, 'stop_reason', None) == 'refusal':
+        stop_reason = getattr(message, 'stop_reason', None)
+        if stop_reason == 'refusal':
             raise RefusalException(getattr(message, 'refusal_category', 'unknown'))
+        # The answer may be incomplete. Parsing it gives a bare JSONDecodeError and a validation
+        # repair would feed the broken answer back; the same request again is what helps.
+        if stop_reason == 'schema_enforcement_failed':
+            raise SchemaEnforcementException(
+                f'{self.model_name} could not keep its answer inside the schema; send the request again'
+            )
 
         # Text content — skip thinking/tool blocks that precede the text on reasoning models.
         # Join instead of taking the first: citations and mid-stream fallbacks split one
         # answer over several text blocks, and picking [0] truncates it without a trace.
         texts = [b.text for b in message.content if getattr(b, 'type', None) == 'text']
+        # Half a sentence is still usable text, half a JSON document or no text at all is not.
+        if stop_reason == 'max_tokens' and (not texts or return_json or response_format):
+            raise _truncated(self.model_name, output_tokens)
         if not texts:
             block_types = [getattr(b, 'type', '?') for b in message.content]
             raise BadRequestException(f'No text block in response (blocks: {block_types})')
@@ -686,6 +706,7 @@ class AnthropicModel(BaseModel):
         # Track tool_use blocks as they stream in
         current_tool = None  # {id, name, json_str}
         tool_calls = []
+        stop_reason = None
 
         # The stream can also fail while it is being read, not just while it is
         # being opened. Those failures need the same mapping, otherwise raw httpx
@@ -724,8 +745,10 @@ class AnthropicModel(BaseModel):
                                 )
                             )
                             current_tool = None
-                    elif event.type == 'message_delta' and hasattr(event.usage, 'output_tokens'):
-                        output_tokens = event.usage.output_tokens or 0
+                    elif event.type == 'message_delta':
+                        stop_reason = getattr(getattr(event, 'delta', None), 'stop_reason', None) or stop_reason
+                        if hasattr(event.usage, 'output_tokens'):
+                            output_tokens = event.usage.output_tokens or 0
         except Exception as e:
             raise _map_anthropic_error(e)
 
@@ -739,7 +762,10 @@ class AnthropicModel(BaseModel):
             cache_read_tokens=cache_read_tokens,
         )
 
-        if tool_calls:
+        # A turn cut off on max_tokens can end inside a tool call, so its tool calls are not
+        # handed out. The done-chunk still goes first, so the caller can count the tokens.
+        truncated = stop_reason == 'max_tokens'
+        if tool_calls and not truncated:
             yield StreamChunk(type='tool_calls', tool_calls=tool_calls)
         yield StreamChunk(
             type='done',
@@ -748,6 +774,8 @@ class AnthropicModel(BaseModel):
             cache_creation_input_tokens=cache_creation_tokens,
             cache_read_input_tokens=cache_read_tokens,
         )
+        if truncated:
+            raise _truncated(self.model_name, output_tokens)
 
     def format_tool_result(self, tool_call_id: str, tool_name: str, result: str) -> dict:
         """Format a tool result message for Anthropic."""
