@@ -128,6 +128,14 @@ class TruncatedResponseException(GeneralException):
     """
 
 
+class SchemaEnforcementException(GeneralException):
+    """Raised when the provider could not keep its answer inside the requested schema.
+
+    The answer may be incomplete, so it is not parsed and not offered for a validation
+    repair. Sending the same request again is the fix.
+    """
+
+
 class RefusalException(Exception):
     """Raised when a model refuses to answer (e.g. Anthropic safety classifier)."""
 

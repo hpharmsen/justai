@@ -240,6 +240,28 @@ def test_cache_ttl_param_reaches_the_request():
     assert system[-1]['cache_control'] == {'type': 'ephemeral', 'ttl': '1h'}
 
 
+def test_cache_ttl_also_applies_to_the_cached_prompt() -> None:
+    # De API weigert een 1h-breakpoint na een 5m-breakpoint (400). Het vaste 5m-punt
+    # op de cached_prompt staat in system, dus voor het 1h-punt op de laatste beurt.
+    m = Model('claude-sonnet-4-6', ANTHROPIC_API_KEY='k', cache_ttl='1h')
+    m.cached_prompt = 'een groot vast document'
+    client = _install_mock_client(m)
+    m.model.completion('beurt een')
+    m.model.completion('beurt twee')
+    kwargs = client.messages.create.call_args.kwargs
+    one_hour = {'type': 'ephemeral', 'ttl': '1h'}
+    assert kwargs['system'][-1]['cache_control'] == one_hour
+    assert kwargs['messages'][-1]['content'][-1]['cache_control'] == one_hour
+
+
+def test_cached_prompt_keeps_the_default_ttl_without_cache_ttl() -> None:
+    m = Model('claude-sonnet-4-6', ANTHROPIC_API_KEY='k')
+    m.cached_prompt = 'een groot vast document'
+    client = _install_mock_client(m)
+    m.model.completion('hallo')
+    assert client.messages.create.call_args.kwargs['system'][-1]['cache_control'] == BREAKPOINT
+
+
 def test_prompt_cache_false_sends_no_breakpoints():
     # Ontsnappingsluik voor wie alleen one-shot calls doet en de 1,25x write-premie
     # niet wil betalen op een cache die nooit gelezen wordt.
@@ -370,3 +392,19 @@ def test_live_second_turn_reads_the_cache():
     assert m.cache_read_input_tokens > 1000
     # De tweede beurt betaalt bijna niets tegen vol tarief.
     assert m.input_token_count < first_total / 10
+
+
+@pytest.mark.skipif(
+    not os.getenv('RUN_LIVE_TESTS'),
+    reason='kost echte tokens; zet RUN_LIVE_TESTS=1 om te draaien (sleutel komt uit .env)',
+)
+def test_live_cached_prompt_with_one_hour_ttl() -> None:
+    # Alleen de API kan zeggen of de volgorde van de cachetijden klopt: voor de fix
+    # gaf de tweede beurt een 400, omdat het 1h-punt na een 5m-punt kwam.
+    m = Model('claude-sonnet-4-6', max_tokens=20, cache_ttl='1h')
+    m.system_message = 'Antwoord met maximaal drie woorden.'
+    m.cached_prompt = LONG_TEXT
+
+    m.chat('Wie was ploegleider in regel 4?', cached=False)
+    m.chat('En in regel 5?', cached=False)
+    assert m.cache_read_input_tokens > 1000

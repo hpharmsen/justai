@@ -53,7 +53,7 @@ def test_anthropic_no_text_block_still_reports_usage():
     client.messages.create.return_value = _thinking_only_response(645, 32768)
     m.model.client = client
 
-    with pytest.raises(BadRequestException):
+    with pytest.raises(TruncatedResponseException):
         m.prompt('hi', cached=False)
 
     assert m.last_token_count() == (645, 32768, 33413)

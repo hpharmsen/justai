@@ -11,6 +11,7 @@ from justai.models.basemodel import (
     TimeoutException,
     GeneralException,
     TruncatedResponseException,
+    SchemaEnforcementException,
     RefusalException,
     EffortDownmapWarning,
 )
@@ -46,6 +47,7 @@ __all__ = [
     'TimeoutException',
     'GeneralException',
     'TruncatedResponseException',
+    'SchemaEnforcementException',
     'RefusalException',
     'EffortDownmapWarning',
     'ValidationRetryError',
