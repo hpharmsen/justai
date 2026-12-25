@@ -80,6 +80,8 @@ Async variant (`prompt_async`) yieldt `(content, reasoning)`-tuples per delta-ch
   dekt door de rendervolgorde meteen de tool-definities) en na de laatste beurt,
   vanaf de tweede message. Copy-on-write, want de Agent hergebruikt zijn
   messages-lijst tussen iteraties. Te sturen met `cache_ttl` en `prompt_cache`.
+  Het breakpoint op de `cached_prompt` volgt `cache_ttl`: de API weigert een
+  1h-breakpoint dat na een 5m-breakpoint komt, en system staat voor de messages.
   OpenAI en Gemini cachen server-side vanzelf. De cachetellers
   (`cache_read_input_tokens`, `cache_creation_input_tokens`) staan op `BaseModel`
   en worden gezet door `record_usage()`, dus elke provider heeft ze.
@@ -91,6 +93,15 @@ Async variant (`prompt_async`) yieldt `(content, reasoning)`-tuples per delta-ch
   worden niet meer gebruikt, zodat een falende `field_validator` het antwoord en de usage niet
   verliest. Het schema dat naar de provider gaat is dat van `parse()` (`transform_schema`,
   `type_to_text_format_param`).
+- **Onaf antwoord (Anthropic)**: `chat()` en `stream()` lezen `stop_reason` voordat ze het
+  antwoord gebruiken. `schema_enforcement_failed` geeft `SchemaEnforcementException`: de
+  gestructureerde uitvoer kan onvolledig zijn, dus die wordt niet geparset en gaat niet de
+  validation retries in. Hetzelfde verzoek opnieuw sturen is de oplossing, en dat is aan de
+  aanroeper. `max_tokens` geeft `TruncatedResponseException` (denktokens tellen mee voor de
+  limiet): in `chat()` als er geen tekst is of JSON verwacht werd, terwijl afgekapte gewone
+  tekst gewoon terugkomt; in `stream()` altijd, na de `done`-chunk zodat de tokens nog geteld
+  worden, en zonder de tool calls van die beurt door te geven. Een Agent-run eindigt daardoor
+  met een `error`-event. Beide excepties erven van `GeneralException`.
 - **Validation retries**: `justai/tools/validation.py` bevat `RepairBudget`, de formatter en
   `ValidationRetryError`. Twee gebruikers: `Model.chat`/`prompt(validation_retries=N)` doet een
   repair call met de fouten (chat via de providerhistorie, prompt met vraag plus fout antwoord),
